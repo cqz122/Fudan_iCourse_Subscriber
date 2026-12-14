@@ -1,5 +1,4 @@
 import re
-import smtplib
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -13,13 +12,20 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
 from html import escape
-from email.utils import formataddr
+from email.utils import formataddr, formatdate, make_msgid
 from urllib.parse import quote
 
 import markdown
 from pygments.formatters import HtmlFormatter
 
 from src.runtime import config
+from src.api.smtp_client import (
+    describe_email_config,
+    email_config_missing,
+    open_smtp,
+    parse_receivers,
+    smtp_failure_hint,
+)
 
 _MD_EXTENSIONS= ["tables", "fenced_code", "nl2br", "sane_lists", "codehilite"]
 
@@ -282,11 +288,17 @@ class Emailer:
     """
 
     def __init__(self):
+        missing = email_config_missing()
+        if missing:
+            raise ValueError(
+                "Email configuration incomplete, missing: " + ", ".join(missing)
+            )
         self.host = config.SMTP_HOST
         self.port = config.SMTP_PORT
         self.sender = config.SMTP_EMAIL
         self.password = config.SMTP_PASSWORD
         self.receiver = config.RECEIVER_EMAIL
+        self.receivers = parse_receivers(config.RECEIVER_EMAIL)
 
     # ------------------------------------------------------------------
     # 内容构建
@@ -478,7 +490,9 @@ class Emailer:
         msg = MIMEMultipart("mixed")
         msg["Subject"] = subject
         msg["From"] = formataddr(("iCourse Subscriber", self.sender))
-        msg["To"] = self.receiver
+        msg["To"] = ", ".join(self.receivers)
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain=self.sender.split("@")[-1])
 
         msg_alt = MIMEMultipart("alternative")
         msg_alt.attach(MIMEText(plain, "plain", "utf-8"))
@@ -495,16 +509,26 @@ class Emailer:
             msg.attach(part)
 
         # Retry with exponential backoff
+        print(f"[Emailer] SMTP config: {describe_email_config()}")
         for attempt in range(3):
             try:
-                with smtplib.SMTP_SSL(self.host, self.port) as server:
+                server = open_smtp()
+                try:
                     server.login(self.sender, self.password)
-                    server.sendmail(self.sender, self.receiver, msg.as_string())
+                    server.sendmail(
+                        self.sender, self.receivers, msg.as_string()
+                    )
+                finally:
+                    try:
+                        server.quit()
+                    except Exception:
+                        pass
                 print(f"[Emailer] Sent: {subject} "
                       f"({len(attachments)} md attachment(s))")
                 return True
             except Exception as e:
-                print(f"[Emailer] Attempt {attempt + 1}/3 failed: {e}")
+                print(f"[Emailer] Attempt {attempt + 1}/3 failed: "
+                      f"{smtp_failure_hint(e)}")
                 if attempt < 2:
                     time.sleep(2 ** attempt)
 

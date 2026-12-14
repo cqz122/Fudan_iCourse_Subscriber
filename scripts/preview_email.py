@@ -91,6 +91,15 @@ def send_preview(items: list[dict], dry_run: bool, out_path: str) -> bool:
     if dry_run:
         import smtplib
 
+        from src.runtime import config as runtime_config
+
+        # Emailer 会校验三项配置；dry-run 只生成 .eml，不需要真实地址。
+        runtime_config.SMTP_EMAIL = runtime_config.SMTP_EMAIL or "preview@localhost"
+        runtime_config.SMTP_PASSWORD = runtime_config.SMTP_PASSWORD or "preview"
+        runtime_config.RECEIVER_EMAIL = (
+            runtime_config.RECEIVER_EMAIL or "preview@localhost"
+        )
+
         class _CaptureSMTP:
             def __init__(self, *args, **kwargs):
                 pass
@@ -106,6 +115,9 @@ def send_preview(items: list[dict], dry_run: bool, out_path: str) -> bool:
 
             def sendmail(self, sender, receiver, message):
                 captured["msg"] = message
+
+            def quit(self):
+                pass
 
         smtplib.SMTP_SSL = _CaptureSMTP  # type: ignore[assignment]
 

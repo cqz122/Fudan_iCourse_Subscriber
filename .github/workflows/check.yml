@@ -23,6 +23,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Preflight check (secrets and SMTP configuration)
+        env:
+          SECRETS_CONTEXT: ${{ toJSON(secrets) }}
+        run: python scripts/preflight.py
+
       - name: Cache Python packages
         id: cache-pip
         uses: actions/cache@v4
@@ -172,6 +177,9 @@ jobs:
           SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_SECURITY: ${{ secrets.SMTP_SECURITY }}
           # All secrets, JSON-encoded. provider_env.py exports only the
           # vars named by config.MODEL_PROVIDERS (api_key_env /
           # base_url_env), so user-defined providers with custom env-var
@@ -181,6 +189,15 @@ jobs:
           eval "$(python scripts/provider_env.py)"
           unset SECRETS_CONTEXT
           python -u main.py
+
+      - name: Generate course-notes docs
+        if: always()
+        run: |
+          if [ -f data/icourse.db ]; then
+            python scripts/export_docs.py --db data/icourse.db --out docs
+          else
+            echo "No database file, skipping docs generation."
+          fi
 
       - name: Deploy database to data branch
         if: always()
@@ -247,3 +264,21 @@ jobs:
           git commit -q -m "chore: update encrypted database (sharded v2)"
           git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
           git push --force origin data
+
+      - name: Commit docs to main
+        if: always()
+        run: |
+          if [ ! -d docs/courses ] && [ ! -f docs/README.md ]; then
+            echo "No generated docs, skipping commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A docs/
+          if git diff --cached --quiet; then
+            echo "Docs unchanged, skipping commit."
+            exit 0
+          fi
+          git commit -m "docs: update course notes"
+          git pull --rebase origin main
+          git push origin HEAD:main

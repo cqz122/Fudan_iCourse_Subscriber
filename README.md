@@ -43,6 +43,9 @@
 | `SMTP_EMAIL` | ✅ | 用于发送邮件的 QQ 邮箱 | `123456@qq.com` |
 | `SMTP_PASSWORD` | ✅ | QQ 邮箱 SMTP **授权码**（不是登录密码） | `abcdefghijklmnop` |
 | `RECEIVER_EMAIL` | ✅ | 接收摘要邮件的邮箱 | `you@m.fudan.edu.com` |
+| `SMTP_HOST` | ⬜ | 发件邮箱 SMTP 服务器，默认 `smtp.qq.com` | `smtp.qq.com` |
+| `SMTP_PORT` | ⬜ | SMTP 端口，默认 `465` | `465` |
+| `SMTP_SECURITY` | ⬜ | `ssl`（465，默认）或 `starttls`（常用 587） | `ssl` |
 
 > 至少配置一个 LLM API Key（DASHSCOPE、DEEPSEEK 或 GEMINI）。程序按配置顺序自动回退尝试。如果需要选择其他的LLM供应商，可以在`src\runtime\config.py`路径下自定义供应商。
 
@@ -87,6 +90,36 @@
 - **立即触发**：也可通过前端页面点击「触发订阅检查」按钮
 
 首次运行会处理所有已有录播，后续只处理新增课次。
+
+## 课程笔记归档（docs/）
+
+每次 `iCourse Check` / `Single Run` / `Run One Lecture` 运行结束后，工作流会把数据库里所有已生成摘要的课次导出为 Markdown，并自动提交到 `main` 分支的 `docs/`：
+
+```text
+docs/README.md                                   总索引（所有课程、教师、课次数、最近一讲）
+docs/courses/<课程ID>_<课程名>/README.md           课程索引
+docs/courses/<课程ID>_<课程名>/<课次>.md           单节课摘要
+```
+
+直接打开仓库里的 `docs/README.md` 即可按课程浏览；打开某门课的目录会自动显示它的 `README.md` 课程索引。归档只包含摘要，不含逐字稿；`docs/` 下原有的图片等文件不会被清理。
+
+本地手动重新生成：
+
+```bash
+python scripts/export_docs.py --db data/icourse.db --out docs
+```
+
+## 定时任务与邮件排查
+
+本项目只在发现新课次/新摘要时才发送邮件；没有新内容时运行成功但不会发信（日志里会出现「没有新课程笔记」）。如果应发未发，按下面顺序检查：
+
+1. **Actions 是否启用**：fork 仓库的 workflows 默认可能处于禁用状态。打开 Actions 标签页，如果看到启用提示请先启用；再确认 Settings → Actions → General 中允许运行 Actions。
+2. **先跑 Test Email**：Actions → **Test Email** → Run workflow。这封测试邮件不需要数据库和模型；收到即说明 SMTP 配置正常（没看到请检查垃圾邮件/广告邮件文件夹）。失败时日志会给出脱敏的 SMTP 配置和具体原因。
+3. **查看 iCourse Check 日志**：`iCourse Check` 开始前会运行 `scripts/preflight.py`，逐个列出缺失的 Secret 名称；运行成功后若日志显示没有新笔记，则不发邮件属于正常行为。
+4. **公共仓库 60 天无提交会被禁用 schedule**：GitHub 会自动停用长时间没有仓库活动的公共仓库定时工作流，需要到 Actions 页面重新启用；保持仓库有提交活动可以避免。
+5. **cron 延迟**：GitHub Actions 的 schedule 可能延迟几分钟到几十分钟，属正常现象。
+6. **Secret 名称**：必须与上表完全一致；QQ 邮箱的 `SMTP_PASSWORD` 填 SMTP **授权码**，不是 QQ 登录密码。使用非 QQ 邮箱时补充 `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURITY`。
+7. **docs 提交失败**：如果 main 分支启用了分支保护，GitHub Actions 可能无法推送 `docs/` 更新；需要允许 Actions 推送或关闭对应保护规则。
 
 ## 前端页面（索引与查看）
 

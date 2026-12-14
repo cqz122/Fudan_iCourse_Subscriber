@@ -13,12 +13,17 @@ AudioDownloader.  This file does only orchestration:
 Anything more interesting belongs in one of ``src/*`` modules.
 """
 
+import sys
 import time
 import traceback
 
 from src.runtime import config
 from src.data.database import Database
 from src.api.emailer import Emailer
+from src.api.smtp_client import (
+    describe_email_config,
+    email_config_missing,
+)
 from src.api.icourse import ICourseClient
 from src.pipeline.lecture_runner import LectureRunner
 from src.runtime.reporter import Reporter
@@ -200,8 +205,13 @@ def _drive_lectures(client: ICourseClient, db: Database,
 
 
 def _send_email(emailer: Emailer | None, db: Database, reporter: Reporter,
-                email_items: list) -> None:
-    """Append any previously-processed-but-unsent lectures, then send."""
+                email_items: list) -> bool:
+    """Append any previously-processed-but-unsent lectures, then send.
+
+    Returns True when there is nothing to send or the send succeeded.
+    Missing SMTP configuration / failed sends return False so the caller can
+    exit non-zero and make the failure visible in the Actions run.
+    """
     unsent = db.get_unsent_lectures()
     if unsent:
         seen_sub_ids = {item["sub_id"] for item in email_items}
@@ -216,17 +226,32 @@ def _send_email(emailer: Emailer | None, db: Database, reporter: Reporter,
                 })
         reporter.email_recovered_unsent(len(unsent))
 
-    if not (emailer and email_items):
-        return
+    if not email_items:
+        reporter.info(
+            "[Email] 没有新课程笔记，本次不发送邮件（按配置仅在"
+            "有新内容时发送）。"
+        )
+        return True
+
+    if emailer is None:
+        reporter.info(
+            "[Email] ERROR: 需要发送邮件但 SMTP 配置不完整，请设置 "
+            "SMTP_EMAIL / SMTP_PASSWORD / RECEIVER_EMAIL 三个 Secret。"
+            "本次笔记已保存，下次运行会重试发送。"
+        )
+        return False
+
     try:
         reporter.email_summary(len(email_items))
         if emailer.send(email_items):
             db.mark_emailed_batch([item["sub_id"] for item in email_items])
-        else:
-            reporter.email_failed()
+            return True
+        reporter.email_failed()
+        return False
     except Exception:
         reporter.info("[Email] Failed to send:")
         traceback.print_exc()
+        return False
 
 
 def _crawl_semester_catalog(client: ICourseClient, db: Database,
@@ -309,9 +334,18 @@ def run():
         print(f"  [Date] Synced {corrected} lecture date(s) from sub_title", flush=True)
     transcriber = Transcriber()
     summarizer = Summarizer() if config.COURSE_IDS else None
-    emailer = Emailer() if (
-        config.SMTP_EMAIL and config.SMTP_PASSWORD
-    ) else None
+    missing_email = email_config_missing()
+    emailer = None
+    if missing_email:
+        print(
+            "[Email] SMTP 配置不完整，缺少 Secret/环境变量: "
+            + ", ".join(missing_email)
+            + "。如有新笔记会先保存，配置好后再补发。",
+            flush=True,
+        )
+    else:
+        emailer = Emailer()
+        print(f"[Email] SMTP 配置就绪: {describe_email_config()}", flush=True)
 
     vpn = login_with_retry()
     client = ICourseClient(vpn)
@@ -338,8 +372,10 @@ def run():
     finally:
         scheduler.shutdown()
 
-    _send_email(emailer, db, reporter, email_items)
+    email_ok = _send_email(emailer, db, reporter, email_items)
     reporter.run_footer()
+    if not email_ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

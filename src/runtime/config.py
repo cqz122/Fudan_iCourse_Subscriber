@@ -114,12 +114,21 @@ def resolve_model_providers() -> list[dict]:
 DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
-# QQ SMTP
+# SMTP。默认是 QQ 邮箱（smtp.qq.com:465 SSL + 授权码），
+# 其他邮箱可通过 SMTP_HOST / SMTP_PORT / SMTP_SECURITY 覆盖。
 SMTP_EMAIL = os.environ.get("SMTP_EMAIL", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
 RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "")
-SMTP_HOST = "smtp.qq.com"
-SMTP_PORT = 465
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip() or "smtp.qq.com"
+try:
+    SMTP_PORT = int(os.environ.get("SMTP_PORT", "465") or "465")
+except ValueError:
+    SMTP_PORT = 465
+# ssl -> SMTP_SSL（默认，465）；starttls -> SMTP + STARTTLS（常用 587）
+SMTP_SECURITY = (
+    os.environ.get("SMTP_SECURITY", "ssl").strip().lower() or "ssl"
+)
+SMTP_TIMEOUT = 30
 
 # Database & Storage
 DATA_DIR = os.environ.get("DATA_DIR", "data")

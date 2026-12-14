@@ -42,6 +42,10 @@ _backup_reencrypted.gz.enc
 docs/*
 !docs/*.png
 !docs/frontend-readme.md
+# Generated course-note archive (scripts/export_docs.py)
+!docs/README.md
+!docs/courses/
+!docs/courses/**
 docs/specs/
 *.mp3
 bugs.md

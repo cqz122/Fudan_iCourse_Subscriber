@@ -23,7 +23,6 @@ When multiple course IDs are given:
 
 import argparse
 import os
-import smtplib
 import sys
 from email import encoders
 from email.mime.base import MIMEBase
@@ -39,6 +38,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.runtime import config
 from src.data.database import Database  # noqa: E402
 from src.api.emailer import _EMAIL_CSS, _PYGMENTS_CSS, _md_to_html  # noqa: E402
+from src.api.smtp_client import (  # noqa: E402
+    email_config_missing,
+    open_smtp,
+    parse_receivers,
+)
 
 # Override hardcoded pixel dimensions for PDF rendering.
 # WeasyPrint maps CSS px to physical size at 96 DPI, which makes the
@@ -100,9 +104,16 @@ def _build_plain(course_title: str, teacher: str, lectures: list[dict]) -> str:
 
 
 def _smtp_connect():
-    """Return an authenticated SMTP_SSL connection."""
-    server = smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT)
-    server.login(config.SMTP_EMAIL, config.SMTP_PASSWORD)
+    """Return an authenticated SMTP connection (SSL/STARTTLS per config)."""
+    server = open_smtp()
+    try:
+        server.login(config.SMTP_EMAIL, config.SMTP_PASSWORD)
+    except Exception:
+        try:
+            server.close()
+        except Exception:
+            pass
+        raise
     return server
 
 
@@ -117,7 +128,8 @@ def _send_html_email(subject: str, html: str, plain: str,
     msg = MIMEMultipart("related")
     msg["Subject"] = subject
     msg["From"] = formataddr(("iCourse Subscriber", config.SMTP_EMAIL))
-    msg["To"] = config.RECEIVER_EMAIL
+    receivers = parse_receivers(config.RECEIVER_EMAIL)
+    msg["To"] = ", ".join(receivers)
 
     msg_alt = MIMEMultipart("alternative")
     msg_alt.attach(MIMEText(plain, "plain", "utf-8"))
@@ -133,7 +145,7 @@ def _send_html_email(subject: str, html: str, plain: str,
             msg.attach(img_part)
 
     with _smtp_connect() as server:
-        server.sendmail(config.SMTP_EMAIL, config.RECEIVER_EMAIL, msg.as_string())
+        server.sendmail(config.SMTP_EMAIL, receivers, msg.as_string())
 
 
 def _send_pdf_email(subject: str,
@@ -146,7 +158,7 @@ def _send_pdf_email(subject: str,
     msg = MIMEMultipart()
     msg["Subject"] = subject
     msg["From"] = formataddr(("iCourse Subscriber", config.SMTP_EMAIL))
-    msg["To"] = config.RECEIVER_EMAIL
+    msg["To"] = ", ".join(parse_receivers(config.RECEIVER_EMAIL))
 
     for pdf_bytes, filename in attachments:
         part = MIMEBase("application", "pdf", name=filename)
@@ -156,7 +168,11 @@ def _send_pdf_email(subject: str,
         msg.attach(part)
 
     with _smtp_connect() as server:
-        server.sendmail(config.SMTP_EMAIL, config.RECEIVER_EMAIL, msg.as_string())
+        server.sendmail(
+            config.SMTP_EMAIL,
+            parse_receivers(config.RECEIVER_EMAIL),
+            msg.as_string(),
+        )
 
 def _send_md_email(subject: str, md_content: list[tuple[bytes, str]]) -> None:
     """Send an email with Markdown content.
@@ -167,7 +183,7 @@ def _send_md_email(subject: str, md_content: list[tuple[bytes, str]]) -> None:
     msg = MIMEMultipart()
     msg["Subject"] = subject
     msg["From"] = formataddr(("iCourse Subscriber", config.SMTP_EMAIL))
-    msg["To"] = config.RECEIVER_EMAIL
+    msg["To"] = ", ".join(parse_receivers(config.RECEIVER_EMAIL))
 
     for md_bytes, filename in md_content:
         part = MIMEBase("text", "markdown", name=filename)
@@ -177,7 +193,11 @@ def _send_md_email(subject: str, md_content: list[tuple[bytes, str]]) -> None:
         msg.attach(part)
 
     with _smtp_connect() as server:
-        server.sendmail(config.SMTP_EMAIL, config.RECEIVER_EMAIL, msg.as_string())
+        server.sendmail(
+            config.SMTP_EMAIL,
+            parse_receivers(config.RECEIVER_EMAIL),
+            msg.as_string(),
+        )
 
 def _safe_filename(title: str) -> str:
     """Sanitise a course title for use as a filename."""
@@ -272,8 +292,9 @@ def main():
     if sub_ids:
         print(f"Filtering to {len(sub_ids)} sub_id(s): {', '.join(sub_ids)}")
 
-    if not config.SMTP_EMAIL or not config.SMTP_PASSWORD or not config.RECEIVER_EMAIL:
-        print("Email configuration incomplete. Set SMTP_EMAIL, SMTP_PASSWORD, RECEIVER_EMAIL.")
+    missing = email_config_missing()
+    if missing:
+        print("Email configuration incomplete, missing: " + ", ".join(missing))
         sys.exit(1)
 
     if args.pdf:
